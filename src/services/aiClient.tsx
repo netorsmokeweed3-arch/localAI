@@ -76,7 +76,6 @@ function extractAssistantText(data: CompletionResponse): {
   }
 
   if (reasoningText) {
-    // Якщо модель витратила ліміт токенів на "роздуми" і не дійшла до фінальної відповіді
     return {
       text: "",
       finishReason,
@@ -94,10 +93,11 @@ function stripThinkBlocks(text: string): string {
 
 export async function fetchModels(
   config: GatewayConfig,
-  timeoutMs = 8000
+  timeoutMs = 12000
 ): Promise<ModelsResponse> {
-  const base = config.baseUrl.replace(/\/+$/, "");
-  if (!base) return { models: [] };
+  const base = (config.baseUrl ?? "").replace(/\/+$/, "").trim();
+  const token = (config.token ?? "").trim();
+  if (!base || !token) return { models: [] };
 
   const url = `${base}/v1/models`;
   const controller = new AbortController();
@@ -107,7 +107,8 @@ export async function fetchModels(
     const res = await fetch(url, {
       method: "GET",
       headers: {
-        Authorization: `Bearer ${config.token}`,
+        Authorization: `Bearer ${token}`,
+        "Cache-Control": "no-cache",
       },
       signal: controller.signal,
     });
@@ -116,11 +117,20 @@ export async function fetchModels(
       return { models: [] };
     }
 
-    const data = await res.json();
+    const rawText = await res.text();
+    if (!rawText.trim()) return { models: [] };
+
+    let data: { data?: Array<{ id?: string }>; active_model?: string };
+    try {
+      data = JSON.parse(rawText);
+    } catch {
+      return { models: [] };
+    }
+
     const list: string[] = Array.isArray(data?.data)
       ? data.data
-          .map((item: { id?: string }) => item?.id)
-          .filter((id: unknown): id is string => typeof id === "string" && id.length > 0)
+          .map((item) => item?.id)
+          .filter((id): id is string => typeof id === "string" && id.length > 0)
       : [];
 
     const activeModel =
@@ -137,13 +147,17 @@ export async function fetchModels(
 export async function sendChatCompletion(
   config: GatewayConfig,
   messages: ChatMessage[],
-  maxTokens = 300,
+  maxTokens = 512,
   model?: string,
-  timeoutMs = 120000
+  timeoutMs = 240000
 ): Promise<string> {
-  const base = config.baseUrl.replace(/\/+$/, "");
+  const base = (config.baseUrl ?? "").replace(/\/+$/, "").trim();
+  const token = (config.token ?? "").trim();
   if (!base) {
     throw new Error("Не вказано адресу шлюзу (Base URL).");
+  }
+  if (!token) {
+    throw new Error("Не вказано Bearer token.");
   }
 
   const url = `${base}/v1/chat/completions`;
@@ -175,7 +189,8 @@ export async function sendChatCompletion(
       method: "POST",
       headers: {
         "Content-Type": "application/json",
-        Authorization: `Bearer ${config.token}`,
+        Authorization: `Bearer ${token}`,
+        "Cache-Control": "no-cache",
       },
       signal: controller.signal,
       body: JSON.stringify(body),

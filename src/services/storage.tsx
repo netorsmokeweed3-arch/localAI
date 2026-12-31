@@ -9,9 +9,11 @@ export interface UiPrefs {
   maxTokens: number;
 }
 
+export const DEFAULT_GATEWAY_TOKEN = "change-me-secret-token";
+
 export const DEFAULT_CONFIG: GatewayConfig = {
-  baseUrl: "http://192.168.1.114:8000",
-  token: "my-super-secret-token",
+  baseUrl: "",
+  token: DEFAULT_GATEWAY_TOKEN,
   model: "",
 };
 
@@ -80,17 +82,14 @@ export async function loadConfig(): Promise<GatewayConfig> {
     if (raw) {
       const parsed = JSON.parse(raw) as Partial<GatewayConfig>;
       memoryConfig = {
-        baseUrl:
-          typeof parsed.baseUrl === "string" && parsed.baseUrl.trim()
-            ? parsed.baseUrl.trim()
-            : DEFAULT_CONFIG.baseUrl,
+        baseUrl: typeof parsed.baseUrl === "string" ? parsed.baseUrl.trim() : "",
         token:
-          typeof parsed.token === "string"
-            ? parsed.token
+          typeof parsed.token === "string" && parsed.token.trim()
+            ? parsed.token.trim()
             : DEFAULT_CONFIG.token,
         model: typeof parsed.model === "string" ? parsed.model : "",
       };
-      return memoryConfig;
+      return { ...memoryConfig };
     }
   } catch {
     // падаємо на дефолт/пам'ять
@@ -101,7 +100,7 @@ export async function loadConfig(): Promise<GatewayConfig> {
 export async function saveConfig(config: GatewayConfig): Promise<void> {
   const normalized: GatewayConfig = {
     baseUrl: (config.baseUrl ?? "").trim(),
-    token: config.token ?? "",
+    token: (config.token ?? "").trim(),
     model: config.model ?? "",
   };
   memoryConfig = normalized;

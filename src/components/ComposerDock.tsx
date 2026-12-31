@@ -1,4 +1,4 @@
-import React, { useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import {
   View,
   Text,
@@ -10,9 +10,9 @@ import {
   Pressable,
   ScrollView,
   Image,
-  KeyboardAvoidingView,
-  Platform,
+  Keyboard,
 } from "react-native";
+import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { AppTheme } from "../theme/themes";
 import { Attachment } from "../types/chat";
 
@@ -60,21 +60,58 @@ export function ComposerDock({
   onPickImage,
   onRemoveAttachment,
 }: ComposerDockProps) {
+  const insets = useSafeAreaInsets();
   const [mode, setMode] = useState<ComposerMode>("chat");
   const [openMenu, setOpenMenu] = useState<"mode" | "model" | null>(null);
   const [customModel, setCustomModel] = useState("");
+  const openTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const activeModeMeta = MODES.find((m) => m.id === mode) ?? MODES[0];
   const activeModelLabel = selectedModel || "default";
   const modelList = models.length > 0 ? models : [activeModelLabel];
   const canSend = !sending && (Boolean(value.trim()) || attachments.length > 0);
+  const bottomSafePad = Math.max(insets.bottom, 12) + 12;
+
+  useEffect(() => {
+    return () => {
+      if (openTimerRef.current) {
+        clearTimeout(openTimerRef.current);
+      }
+    };
+  }, []);
+
+  function openMenuSafely(target: "mode" | "model") {
+    if (openTimerRef.current) {
+      clearTimeout(openTimerRef.current);
+      openTimerRef.current = null;
+    }
+
+    if (Keyboard.isVisible()) {
+      Keyboard.dismiss();
+      openTimerRef.current = setTimeout(() => {
+        setOpenMenu(target);
+      }, 120);
+      return;
+    }
+
+    setOpenMenu(target);
+  }
+
+  function closeMenuSafely() {
+    if (openTimerRef.current) {
+      clearTimeout(openTimerRef.current);
+      openTimerRef.current = null;
+    }
+    Keyboard.dismiss();
+    setOpenMenu(null);
+  }
 
   function applyCustomModel() {
     const trimmed = customModel.trim();
     if (!trimmed) return;
     onSelectModel(trimmed);
     setCustomModel("");
-    setOpenMenu(null);
+    closeMenuSafely();
   }
 
   return (
@@ -133,7 +170,7 @@ export function ComposerDock({
         <View style={styles.bottomRow}>
           <View style={styles.leftGroup}>
             <TouchableOpacity
-              onPress={() => setOpenMenu("mode")}
+              onPress={() => openMenuSafely("mode")}
               style={[
                 styles.pill,
                 {
@@ -148,7 +185,7 @@ export function ComposerDock({
             </TouchableOpacity>
 
             <TouchableOpacity
-              onPress={() => setOpenMenu("model")}
+              onPress={() => openMenuSafely("model")}
               style={[
                 styles.pill,
                 styles.modelPill,
@@ -205,14 +242,15 @@ export function ComposerDock({
       <Modal
         visible={openMenu !== null}
         transparent
-        animationType="fade"
-        onRequestClose={() => setOpenMenu(null)}
+        animationType="none"
+        statusBarTranslucent
+        onRequestClose={closeMenuSafely}
       >
-        <KeyboardAvoidingView
-          style={styles.flex1}
-          behavior={Platform.OS === "ios" ? "padding" : "height"}
-        >
-          <Pressable style={styles.backdrop} onPress={() => setOpenMenu(null)}>
+        <View style={styles.flex1}>
+          <Pressable
+            style={[styles.backdrop, { paddingBottom: bottomSafePad }]}
+            onPress={closeMenuSafely}
+          >
             <Pressable
               style={[
                 styles.popover,
@@ -235,7 +273,7 @@ export function ComposerDock({
                         key={item.id}
                         onPress={() => {
                           setMode(item.id);
-                          setOpenMenu(null);
+                          closeMenuSafely();
                         }}
                         style={[
                           styles.popItem,
@@ -283,7 +321,7 @@ export function ComposerDock({
                           key={m}
                           onPress={() => {
                             onSelectModel(m);
-                            setOpenMenu(null);
+                            closeMenuSafely();
                           }}
                           style={[
                             styles.popItem,
@@ -323,6 +361,7 @@ export function ComposerDock({
                       onChangeText={setCustomModel}
                       placeholder="Вписати назву моделі вручну…"
                       placeholderTextColor={theme.textMuted}
+                      onSubmitEditing={applyCustomModel}
                     />
                     <TouchableOpacity
                       onPress={applyCustomModel}
@@ -364,7 +403,7 @@ export function ComposerDock({
               )}
             </Pressable>
           </Pressable>
-        </KeyboardAvoidingView>
+        </View>
       </Modal>
     </>
   );
@@ -482,14 +521,15 @@ const styles = StyleSheet.create({
     flex: 1,
     backgroundColor: "rgba(0,0,0,0.45)",
     justifyContent: "flex-end",
-    padding: 14,
+    paddingHorizontal: 14,
+    paddingTop: 14,
   },
   popover: {
     borderRadius: 20,
     borderWidth: 1,
     padding: 14,
     gap: 10,
-    maxHeight: "75%",
+    maxHeight: "78%",
   },
   popHeader: {
     flexDirection: "row",

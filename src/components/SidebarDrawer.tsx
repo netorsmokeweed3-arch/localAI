@@ -14,6 +14,7 @@ import {
   KeyboardAvoidingView,
   Platform,
   Clipboard,
+  Keyboard,
 } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { AppTheme, PATTERNS, PatternId, THEMES, ThemeId } from "../theme/themes";
@@ -156,8 +157,49 @@ export function SidebarDrawer({
   const [query, setQuery] = useState("");
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [mounted, setMounted] = useState(visible);
+  const [draftUrl, setDraftUrl] = useState(baseUrl);
+  const [draftToken, setDraftToken] = useState(token);
 
+  const searchInputRef = useRef<TextInput>(null);
+  const urlInputRef = useRef<TextInput>(null);
+  const tokenInputRef = useRef<TextInput>(null);
   const progress = useRef(new Animated.Value(visible ? 1 : 0)).current;
+
+  function dismissKeyboard() {
+    searchInputRef.current?.blur();
+    urlInputRef.current?.blur();
+    tokenInputRef.current?.blur();
+    Keyboard.dismiss();
+  }
+
+  function commitGatewayFields(nextUrl = draftUrl, nextToken = draftToken) {
+    const cleanUrl = nextUrl.trim();
+    const cleanToken = nextToken.trim();
+    if (cleanUrl !== baseUrl) onChangeBaseUrl(cleanUrl);
+    if (cleanToken !== token) onChangeToken(cleanToken);
+  }
+
+  function closeSettings() {
+    commitGatewayFields();
+    dismissKeyboard();
+    setSettingsOpen(false);
+  }
+
+  function closeDrawer() {
+    if (settingsOpen) {
+      commitGatewayFields();
+    }
+    dismissKeyboard();
+    setSettingsOpen(false);
+    onClose();
+  }
+
+  useEffect(() => {
+    if (settingsOpen) {
+      setDraftUrl(baseUrl);
+      setDraftToken(token);
+    }
+  }, [settingsOpen, baseUrl, token]);
 
   useEffect(() => {
     if (visible) {
@@ -168,6 +210,7 @@ export function SidebarDrawer({
         useNativeDriver: true,
       }).start();
     } else {
+      dismissKeyboard();
       Animated.timing(progress, {
         toValue: 0,
         duration: 170,
@@ -210,11 +253,13 @@ export function SidebarDrawer({
   };
 
   async function handlePasteUrl() {
+    dismissKeyboard();
     try {
       const text = await Clipboard.getString();
       const raw = (text ?? "").trim();
       if (!raw) return;
       const normalized = /^https?:\/\//i.test(raw) ? raw : `https://${raw}`;
+      setDraftUrl(normalized);
       onChangeBaseUrl(normalized);
     } catch {
       // ігноруємо помилку доступу до буфера
@@ -230,12 +275,22 @@ export function SidebarDrawer({
       >
         <Pressable
           style={[StyleSheet.absoluteFill, { backgroundColor: surfaces.scrim }]}
-          onPress={onClose}
+          onPress={closeDrawer}
         />
       </Animated.View>
 
       {/* Виїзне меню */}
       <Animated.View
+        onTouchStart={(e) => {
+          const target = e.target;
+          if (
+            target !== searchInputRef.current &&
+            target !== urlInputRef.current &&
+            target !== tokenInputRef.current
+          ) {
+            Keyboard.dismiss();
+          }
+        }}
         style={[
           styles.drawerWrap,
           {
@@ -251,7 +306,10 @@ export function SidebarDrawer({
         <View style={styles.headerRow}>
           <Text style={[styles.drawerTitle, { color: theme.text }]}>Чати</Text>
           <TouchableOpacity
-            onPress={() => setSettingsOpen(true)}
+            onPress={() => {
+              dismissKeyboard();
+              setSettingsOpen(true);
+            }}
             style={[
               styles.gearBtn,
               {
@@ -266,8 +324,9 @@ export function SidebarDrawer({
 
         <TouchableOpacity
           onPress={() => {
+            dismissKeyboard();
             onCreateThread();
-            onClose();
+            closeDrawer();
           }}
           style={[styles.newChatBtn, { backgroundColor: theme.accent }]}
         >
@@ -279,6 +338,7 @@ export function SidebarDrawer({
         </TouchableOpacity>
 
         <TextInput
+          ref={searchInputRef}
           value={query}
           onChangeText={setQuery}
           placeholder="Пошук в історії..."
@@ -299,6 +359,8 @@ export function SidebarDrawer({
           style={styles.threadList}
           contentContainerStyle={{ gap: 6 }}
           keyboardShouldPersistTaps="handled"
+          keyboardDismissMode="on-drag"
+          onScrollBeginDrag={dismissKeyboard}
           ListEmptyComponent={
             <Text style={[styles.emptyText, { color: theme.textMuted }]}>
               Чати не знайдено
@@ -309,8 +371,9 @@ export function SidebarDrawer({
             return (
               <TouchableOpacity
                 onPress={() => {
+                  dismissKeyboard();
                   onSelectThread(item.id);
-                  onClose();
+                  closeDrawer();
                 }}
                 style={[
                   styles.threadItem,
@@ -338,7 +401,10 @@ export function SidebarDrawer({
 
                 <View style={styles.threadActions}>
                   <TouchableOpacity
-                    onPress={() => onTogglePinThread(item.id)}
+                    onPress={() => {
+                      dismissKeyboard();
+                      onTogglePinThread(item.id);
+                    }}
                     hitSlop={8}
                   >
                     <Text style={{ color: theme.textMuted, fontSize: 14 }}>
@@ -347,7 +413,10 @@ export function SidebarDrawer({
                   </TouchableOpacity>
                   {threads.length > 1 && (
                     <TouchableOpacity
-                      onPress={() => onDeleteThread(item.id)}
+                      onPress={() => {
+                        dismissKeyboard();
+                        onDeleteThread(item.id);
+                      }}
                       hitSlop={8}
                     >
                       <Text style={{ color: theme.danger, fontSize: 14 }}>
@@ -367,18 +436,24 @@ export function SidebarDrawer({
         visible={settingsOpen}
         transparent
         animationType="fade"
-        onRequestClose={() => setSettingsOpen(false)}
+        onRequestClose={closeSettings}
       >
         <KeyboardAvoidingView
           style={{ flex: 1 }}
-          behavior={Platform.OS === "ios" ? "padding" : "height"}
+          behavior={Platform.OS === "ios" ? "padding" : undefined}
         >
           <View style={styles.modalBackdrop}>
-            <Pressable
-              style={StyleSheet.absoluteFill}
-              onPress={() => setSettingsOpen(false)}
-            />
+            <Pressable style={StyleSheet.absoluteFill} onPress={closeSettings} />
             <View
+              onTouchStart={(e) => {
+                const target = e.target;
+                if (
+                  target !== urlInputRef.current &&
+                  target !== tokenInputRef.current
+                ) {
+                  Keyboard.dismiss();
+                }
+              }}
               style={[
                 styles.settingsCard,
                 {
@@ -391,25 +466,31 @@ export function SidebarDrawer({
                 <Text style={[styles.settingsTitle, { color: theme.text }]}>
                   Налаштування
                 </Text>
-                <TouchableOpacity onPress={() => setSettingsOpen(false)}>
+                <TouchableOpacity onPress={closeSettings} hitSlop={10}>
                   <Text style={{ color: theme.textMuted, fontSize: 18 }}>✕</Text>
                 </TouchableOpacity>
               </View>
 
               <ScrollView
                 keyboardShouldPersistTaps="handled"
-                contentContainerStyle={{ gap: 14, paddingBottom: 12 }}
+                keyboardDismissMode="on-drag"
+                onScrollBeginDrag={dismissKeyboard}
+                contentContainerStyle={{ gap: 14, paddingBottom: 18 }}
               >
                 <View style={styles.section}>
                   <Text style={[styles.sectionLabel, { color: theme.textMuted }]}>
                     ШЛЮЗ І ТОКЕНИ
                   </Text>
                   <TextInput
-                    value={baseUrl}
-                    onChangeText={onChangeBaseUrl}
-                    placeholder="http://192.168.1.114:8000"
+                    ref={urlInputRef}
+                    value={draftUrl}
+                    onChangeText={setDraftUrl}
+                    onBlur={() => commitGatewayFields(draftUrl, draftToken)}
+                    onSubmitEditing={() => commitGatewayFields(draftUrl, draftToken)}
+                    placeholder="Порожньо — вставте URL тунелю"
                     placeholderTextColor={theme.textMuted}
                     autoCapitalize="none"
+                    autoCorrect={false}
                     style={[
                       styles.miniInput,
                       {
@@ -435,7 +516,11 @@ export function SidebarDrawer({
                       </Text>
                     </TouchableOpacity>
                     <TouchableOpacity
-                      onPress={() => onChangeBaseUrl("")}
+                      onPress={() => {
+                        dismissKeyboard();
+                        setDraftUrl("");
+                        onChangeBaseUrl("");
+                      }}
                       style={[
                         styles.quickBtn,
                         {
@@ -451,11 +536,15 @@ export function SidebarDrawer({
                   </View>
 
                   <TextInput
-                    value={token}
-                    onChangeText={onChangeToken}
+                    ref={tokenInputRef}
+                    value={draftToken}
+                    onChangeText={setDraftToken}
+                    onBlur={() => commitGatewayFields(draftUrl, draftToken)}
+                    onSubmitEditing={() => commitGatewayFields(draftUrl, draftToken)}
                     placeholder="Bearer token"
                     placeholderTextColor={theme.textMuted}
                     autoCapitalize="none"
+                    autoCorrect={false}
                     secureTextEntry
                     style={[
                       styles.miniInput,
@@ -472,7 +561,10 @@ export function SidebarDrawer({
                       return (
                         <TouchableOpacity
                           key={n}
-                          onPress={() => onChangeMaxTokens(n)}
+                          onPress={() => {
+                            dismissKeyboard();
+                            onChangeMaxTokens(n);
+                          }}
                           style={[
                             styles.chip,
                             {
@@ -504,7 +596,10 @@ export function SidebarDrawer({
                 </View>
 
                 <TouchableOpacity
-                  onPress={onExportActiveThread}
+                  onPress={() => {
+                    dismissKeyboard();
+                    onExportActiveThread();
+                  }}
                   style={[
                     styles.exportBtn,
                     {
@@ -528,7 +623,10 @@ export function SidebarDrawer({
                       return (
                         <TouchableOpacity
                           key={id}
-                          onPress={() => onSelectTheme(id)}
+                          onPress={() => {
+                            dismissKeyboard();
+                            onSelectTheme(id);
+                          }}
                           style={[
                             styles.chip,
                             {
@@ -569,7 +667,10 @@ export function SidebarDrawer({
                       return (
                         <TouchableOpacity
                           key={p.id}
-                          onPress={() => onSelectPattern(p.id)}
+                          onPress={() => {
+                            dismissKeyboard();
+                            onSelectPattern(p.id);
+                          }}
                           style={[
                             styles.chip,
                             {
@@ -708,3 +809,8 @@ const styles = StyleSheet.create({
     alignItems: "center",
   },
 });
+
+
+
+
+

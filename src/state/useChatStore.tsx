@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { fetchModels, sendChatCompletion } from "../services/aiClient";
 import {
   DEFAULT_CONFIG,
@@ -32,22 +32,66 @@ export function useChatStore() {
   const [sending, setSending] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  const refreshModels = useCallback(
-    async (cfg: GatewayConfig = config) => {
-      if (!cfg.baseUrl) return;
-      setLoadingModels(true);
-      try {
-        const res = await fetchModels(cfg);
-        setModels(res.models);
-        setSelectedModel((prev) => {
-          if (prev && res.models.includes(prev)) return prev;
-          return res.activeModel || res.models[0] || prev;
-        });
-      } finally {
-        setLoadingModels(false);
+  const configRef = useRef<GatewayConfig>(config);
+  configRef.current = config;
+
+  const threadsRef = useRef<ChatThread[]>(threads);
+  threadsRef.current = threads;
+
+  const activeIdRef = useRef<string>(activeId);
+  activeIdRef.current = activeId;
+
+  const sendingRef = useRef<boolean>(sending);
+  sendingRef.current = sending;
+
+  const refreshTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const refreshInFlightRef = useRef<boolean>(false);
+  const lastFetchedKeyRef = useRef<string>("");
+
+  const refreshModels = useCallback(async (cfg?: GatewayConfig, force = false) => {
+    const target = cfg ?? configRef.current;
+    const base = (target.baseUrl ?? "").trim().replace(/\/+$/, "");
+    const token = (target.token ?? "").trim();
+
+    if (!base || !token) {
+      setModels([]);
+      return;
+    }
+
+    const key = `${base}|${token}`;
+    if (!force && refreshInFlightRef.current) {
+      return;
+    }
+    if (!force && key === lastFetchedKeyRef.current && refreshInFlightRef.current) {
+      return;
+    }
+
+    refreshInFlightRef.current = true;
+    setLoadingModels(true);
+    try {
+      const res = await fetchModels({ ...target, baseUrl: base, token });
+      lastFetchedKeyRef.current = key;
+      setModels(res.models);
+      setSelectedModel((prev) => {
+        if (prev && res.models.includes(prev)) return prev;
+        return res.activeModel || res.models[0] || prev;
+      });
+    } finally {
+      refreshInFlightRef.current = false;
+      setLoadingModels(false);
+    }
+  }, []);
+
+  const scheduleRefreshModels = useCallback(
+    (cfg: GatewayConfig) => {
+      if (refreshTimerRef.current) {
+        clearTimeout(refreshTimerRef.current);
       }
+      refreshTimerRef.current = setTimeout(() => {
+        void refreshModels(cfg, true);
+      }, 650);
     },
-    [config]
+    [refreshModels]
   );
 
   useEffect(() => {
@@ -58,7 +102,9 @@ export function useChatStore() {
         loadConfig(),
       ]);
       if (!mounted) return;
+
       setConfig(loadedCfg);
+      configRef.current = loadedCfg;
       if (loadedCfg.model) setSelectedModel(loadedCfg.model);
 
       if (loadedThreads.length > 0) {
@@ -76,10 +122,16 @@ export function useChatStore() {
         await saveThreads([initial]);
       }
 
-      refreshModels(loadedCfg);
+      if (loadedCfg.baseUrl.trim() && loadedCfg.token.trim()) {
+        await refreshModels(loadedCfg, true);
+      }
     })();
+
     return () => {
       mounted = false;
+      if (refreshTimerRef.current) {
+        clearTimeout(refreshTimerRef.current);
+      }
     };
   }, [refreshModels]);
 
@@ -89,70 +141,84 @@ export function useChatStore() {
   );
 
   const createNewChat = useCallback(async () => {
-    const fresh = createThread(threads.length + 1);
-    const next = [fresh, ...threads];
+    const currentThreads = threadsRef.current;
+    const fresh = createThread(currentThreads.length + 1);
+    const next = [fresh, ...currentThreads];
     setThreads(next);
     setActiveId(fresh.id);
     setError(null);
     await saveThreads(next);
-  }, [threads]);
+  }, []);
 
   const selectChat = useCallback((id: string) => {
     setActiveId(id);
     setError(null);
   }, []);
 
-  const deleteChat = useCallback(
-    async (id: string) => {
-      const filtered = threads.filter((t) => t.id !== id);
-      if (filtered.length === 0) {
-        const fresh = createThread(1);
-        setThreads([fresh]);
-        setActiveId(fresh.id);
-        await saveThreads([fresh]);
-        return;
-      }
-      setThreads(filtered);
-      if (activeId === id) setActiveId(filtered[0].id);
-      await saveThreads(filtered);
-    },
-    [threads, activeId]
-  );
+  const deleteChat = useCallback(async (id: string) => {
+    const currentThreads = threadsRef.current;
+    const filtered = currentThreads.filter((t) => t.id !== id);
+    if (filtered.length === 0) {
+      const fresh = createThread(1);
+      setThreads([fresh]);
+      setActiveId(fresh.id);
+      await saveThreads([fresh]);
+      return;
+    }
+    setThreads(filtered);
+    if (activeIdRef.current === id) setActiveId(filtered[0].id);
+    await saveThreads(filtered);
+  }, []);
 
-  const togglePinChat = useCallback(
-    async (id: string) => {
-      const next = threads.map((t) =>
-        t.id === id ? { ...t, pinned: !t.pinned } : t
-      );
-      setThreads(next);
-      await saveThreads(next);
-    },
-    [threads]
-  );
+  const togglePinChat = useCallback(async (id: string) => {
+    const next = threadsRef.current.map((t) =>
+      t.id === id ? { ...t, pinned: !t.pinned } : t
+    );
+    setThreads(next);
+    await saveThreads(next);
+  }, []);
 
   const updateConfig = useCallback(
     async (nextCfg: GatewayConfig) => {
-      setConfig(nextCfg);
-      await saveConfig(nextCfg);
-      refreshModels(nextCfg);
+      const prev = configRef.current;
+      const normalized: GatewayConfig = {
+        ...nextCfg,
+        baseUrl: (nextCfg.baseUrl ?? "").trim().replace(/\/+$/, ""),
+        token: (nextCfg.token ?? "").trim(),
+      };
+      setConfig(normalized);
+      configRef.current = normalized;
+      await saveConfig(normalized);
+
+      const connectionChanged =
+        normalized.baseUrl !== prev.baseUrl || normalized.token !== prev.token;
+      if (connectionChanged && normalized.baseUrl && normalized.token) {
+        scheduleRefreshModels(normalized);
+      } else if (!normalized.baseUrl || !normalized.token) {
+        setModels([]);
+      }
     },
-    [refreshModels]
+    [scheduleRefreshModels]
   );
 
-  const selectModel = useCallback(
-    async (model: string) => {
-      setSelectedModel(model);
-      const nextCfg = { ...config, model };
-      setConfig(nextCfg);
-      await saveConfig(nextCfg);
-    },
-    [config]
-  );
+  const selectModel = useCallback(async (model: string) => {
+    setSelectedModel(model);
+    const nextCfg = { ...configRef.current, model };
+    setConfig(nextCfg);
+    configRef.current = nextCfg;
+    await saveConfig(nextCfg);
+  }, []);
 
   const sendMessage = useCallback(
     async (text: string, attachments: Attachment[] = []) => {
       const trimmed = text.trim();
-      if ((!trimmed && attachments.length === 0) || sending || !activeThread) {
+      const currentThreads = threadsRef.current;
+      const currentActive =
+        currentThreads.find((t) => t.id === activeIdRef.current) ??
+        currentThreads[0] ??
+        null;
+
+      if ((!trimmed && attachments.length === 0) || sendingRef.current || !currentActive) {
         return;
       }
 
@@ -165,28 +231,32 @@ export function useChatStore() {
         createdAt: now,
       };
 
-      const updatedMessages = [...activeThread.messages, userMsg];
+      const updatedMessages = [...currentActive.messages, userMsg];
       const nextTitle =
-        activeThread.title.startsWith("Новий чат") && trimmed
+        currentActive.title.startsWith("Новий чат") && trimmed
           ? trimmed.slice(0, 32)
-          : activeThread.title;
+          : currentActive.title;
 
-      const optimisticThreads = threads.map((t) =>
-        t.id === activeThread.id
+      const optimisticThreads = currentThreads.map((t) =>
+        t.id === currentActive.id
           ? { ...t, title: nextTitle, messages: updatedMessages, updatedAt: now }
           : t
       );
 
       setThreads(optimisticThreads);
+      sendingRef.current = true;
       setSending(true);
       setError(null);
 
+      const cfg = configRef.current;
+
       try {
         const reply = await sendChatCompletion(
-          config,
+          cfg,
           updatedMessages,
           maxTokens,
-          selectedModel || config.model
+          selectedModel || cfg.model,
+          240000
         );
         const aiMsg: ChatMessage = {
           id: `m_${Date.now()}_ai`,
@@ -195,7 +265,7 @@ export function useChatStore() {
           createdAt: Date.now(),
         };
         const finalThreads = optimisticThreads.map((t) =>
-          t.id === activeThread.id
+          t.id === currentActive.id
             ? {
                 ...t,
                 messages: [...updatedMessages, aiMsg],
@@ -209,10 +279,11 @@ export function useChatStore() {
         await saveThreads(optimisticThreads);
         setError(e instanceof Error ? e.message : "Помилка запиту до шлюзу");
       } finally {
+        sendingRef.current = false;
         setSending(false);
       }
     },
-    [activeThread, config, maxTokens, selectedModel, sending, threads]
+    [maxTokens, selectedModel]
   );
 
   return {

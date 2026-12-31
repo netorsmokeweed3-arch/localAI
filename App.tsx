@@ -53,6 +53,7 @@ function ChatShell() {
 
   const insets = useSafeAreaInsets();
   const listRef = useRef<FlatList>(null);
+  const openDrawerTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [themeId, setThemeId] = useState<ThemeId>("crimsonGlass");
@@ -71,11 +72,15 @@ function ChatShell() {
 
     const showSub = Keyboard.addListener(showEvent, (e) => {
       const rawHeight = e.endCoordinates?.height ?? 0;
-      const adjusted = Math.max(0, rawHeight - insets.bottom);
+      const nextHeight =
+        Platform.OS === "ios"
+          ? Math.max(0, rawHeight - insets.bottom)
+          : rawHeight;
+
       setKeyboardOpen(rawHeight > 0);
-      setKeyboardHeight(adjusted);
+      setKeyboardHeight(nextHeight);
       requestAnimationFrame(() => {
-        listRef.current?.scrollToEnd({ animated: true });
+        listRef.current?.scrollToEnd({ animated: false });
       });
     });
 
@@ -91,12 +96,46 @@ function ChatShell() {
   }, [insets.bottom]);
 
   useEffect(() => {
+    return () => {
+      if (openDrawerTimerRef.current) {
+        clearTimeout(openDrawerTimerRef.current);
+      }
+    };
+  }, []);
+
+  useEffect(() => {
     if (messages.length > 0) {
       requestAnimationFrame(() => {
         listRef.current?.scrollToEnd({ animated: true });
       });
     }
   }, [messages.length, keyboardOpen]);
+
+  function handleOpenDrawer() {
+    if (openDrawerTimerRef.current) {
+      clearTimeout(openDrawerTimerRef.current);
+      openDrawerTimerRef.current = null;
+    }
+
+    if (keyboardOpen || keyboardHeight > 0 || Keyboard.isVisible()) {
+      Keyboard.dismiss();
+      openDrawerTimerRef.current = setTimeout(() => {
+        setDrawerOpen(true);
+      }, 120);
+      return;
+    }
+
+    setDrawerOpen(true);
+  }
+
+  function handleCloseDrawer() {
+    if (openDrawerTimerRef.current) {
+      clearTimeout(openDrawerTimerRef.current);
+      openDrawerTimerRef.current = null;
+    }
+    Keyboard.dismiss();
+    setDrawerOpen(false);
+  }
 
   function handleSelectTheme(id: ThemeId) {
     setThemeId(id);
@@ -158,11 +197,11 @@ function ChatShell() {
     await sendMessage(payloadText, currentAttachments);
   }
 
-  const dockLift = 6;
-  const stableBottomInset = Math.max(insets.bottom, 8);
+  const dockLift = Platform.OS === "android" ? 64 : 24;
+  const stableBottomInset = Math.max(insets.bottom, 10);
   const composerBottomPadding = keyboardOpen
     ? keyboardHeight + dockLift
-    : stableBottomInset + dockLift;
+    : stableBottomInset + 8;
 
   return (
     <View style={[styles.root, { backgroundColor: theme.bgGradient[0] }]}>
@@ -176,7 +215,7 @@ function ChatShell() {
             { backgroundColor: theme.glassBg, borderColor: theme.glassBorder },
           ]}
         >
-          <TouchableOpacity onPress={() => setDrawerOpen(true)} style={styles.iconBtn}>
+          <TouchableOpacity onPress={handleOpenDrawer} style={styles.iconBtn}>
             <Text style={[styles.iconText, { color: theme.text }]}>☰</Text>
           </TouchableOpacity>
           <Text numberOfLines={1} style={[styles.title, { color: theme.text }]}>
@@ -202,6 +241,7 @@ function ChatShell() {
             keyExtractor={(item) => item.id}
             contentContainerStyle={styles.list}
             keyboardShouldPersistTaps="handled"
+            keyboardDismissMode="on-drag"
             onContentSizeChange={() => listRef.current?.scrollToEnd({ animated: true })}
             renderItem={({ item }) => {
               const isUser = item.role === "user";
@@ -258,7 +298,7 @@ function ChatShell() {
 
       <SidebarDrawer
         visible={drawerOpen}
-        onClose={() => setDrawerOpen(false)}
+        onClose={handleCloseDrawer}
         theme={theme}
         themeId={themeId}
         patternId={patternId}
