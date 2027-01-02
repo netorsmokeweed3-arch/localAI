@@ -49,6 +49,7 @@ function ChatShell() {
     togglePinChat,
     updateConfig,
     updateThreadSettings,
+    setDebateAgentModel,
     selectModel,
     refreshModels,
     setMaxTokens,
@@ -255,9 +256,15 @@ function ChatShell() {
           <DebateArenaView
             debate={debateConfig}
             sending={sending}
+            models={models}
+            fallbackModel={selectedModel || config.model || ""}
             onToggleAuto={handleToggleDebateAuto}
             onNextTurn={runDebateStep}
             onStop={handleStopDebate}
+            onSelectAgentModel={(agentId, model) => {
+              if (!activeThread) return;
+              void setDebateAgentModel(activeThread.id, agentId, model);
+            }}
           />
         ) : null}
 
@@ -274,7 +281,11 @@ function ChatShell() {
             contentContainerStyle={styles.list}
             keyboardShouldPersistTaps="handled"
             keyboardDismissMode="on-drag"
-            onContentSizeChange={() => listRef.current?.scrollToEnd({ animated: true })}
+            onContentSizeChange={() => {
+              if (sending || keyboardOpen) {
+                listRef.current?.scrollToEnd({ animated: false });
+              }
+            }}
             renderItem={({ item }) => {
               const isUser = item.role === "user";
               return (

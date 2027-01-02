@@ -245,6 +245,27 @@ export function useChatStore() {
     [persistThreads]
   );
 
+  const setDebateAgentModel = useCallback(
+    async (threadId: string, agentId: string, model: string) => {
+      const next = threadsRef.current.map((t) => {
+        if (t.id !== threadId) return t;
+        const currentDebate = t.debate ?? createDefaultDebateConfig("");
+        return {
+          ...t,
+          updatedAt: Date.now(),
+          debate: {
+            ...currentDebate,
+            agents: currentDebate.agents.map((a) =>
+              a.id === agentId ? { ...a, model } : a
+            ),
+          },
+        };
+      });
+      await persistThreads(next);
+    },
+    [persistThreads]
+  );
+
   const updateConfig = useCallback(
     async (nextCfg: GatewayConfig) => {
       const prev = configRef.current;
@@ -531,6 +552,7 @@ export function useChatStore() {
     togglePinChat,
     updateConfig,
     updateThreadSettings,
+    setDebateAgentModel,
     selectModel,
     refreshModels,
     setMaxTokens,

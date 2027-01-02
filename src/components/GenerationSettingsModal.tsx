@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import {
   Modal,
   View,
@@ -33,6 +33,9 @@ interface Props {
   }) => void;
 }
 
+const DISMISS_TAP_THRESHOLD = 2; // Постав 3, якщо хочеш рівно потрійний тап
+const MULTI_TAP_WINDOW_MS = 360;
+
 function numOrUndef(v: string): number | undefined {
   const clean = v.trim().replace(",", ".");
   if (!clean) return undefined;
@@ -45,12 +48,14 @@ function Field({
   value,
   placeholder,
   onChangeText,
+  onFocus,
   multiline = false,
 }: {
   label: string;
   value: string;
   placeholder: string;
   onChangeText: (t: string) => void;
+  onFocus?: () => void;
   multiline?: boolean;
 }) {
   return (
@@ -59,9 +64,11 @@ function Field({
       <TextInput
         value={value}
         onChangeText={onChangeText}
+        onFocus={onFocus}
         placeholder={placeholder}
         placeholderTextColor="#888"
         multiline={multiline}
+        autoCorrect={false}
         style={[styles.input, multiline && styles.multiline]}
       />
     </View>
@@ -71,9 +78,11 @@ function Field({
 function ParamsEditor({
   params,
   onChange,
+  onFieldFocus,
 }: {
   params: GenerationParams;
   onChange: (next: GenerationParams) => void;
+  onFieldFocus: () => void;
 }) {
   return (
     <View style={styles.paramsGrid}>
@@ -82,12 +91,14 @@ function ParamsEditor({
           label="Temperature"
           value={params.temperature !== undefined ? String(params.temperature) : ""}
           placeholder="0.7"
+          onFocus={onFieldFocus}
           onChangeText={(t) => onChange({ ...params, temperature: numOrUndef(t) })}
         />
         <Field
           label="Top P"
           value={params.topP !== undefined ? String(params.topP) : ""}
           placeholder="0.9"
+          onFocus={onFieldFocus}
           onChangeText={(t) => onChange({ ...params, topP: numOrUndef(t) })}
         />
       </View>
@@ -96,12 +107,14 @@ function ParamsEditor({
           label="Top K"
           value={params.topK !== undefined ? String(params.topK) : ""}
           placeholder="40"
+          onFocus={onFieldFocus}
           onChangeText={(t) => onChange({ ...params, topK: numOrUndef(t) })}
         />
         <Field
           label="Min P"
           value={params.minP !== undefined ? String(params.minP) : ""}
           placeholder="0.05"
+          onFocus={onFieldFocus}
           onChangeText={(t) => onChange({ ...params, minP: numOrUndef(t) })}
         />
       </View>
@@ -110,12 +123,14 @@ function ParamsEditor({
           label="Repeat Penalty"
           value={params.repeatPenalty !== undefined ? String(params.repeatPenalty) : ""}
           placeholder="1.1"
+          onFocus={onFieldFocus}
           onChangeText={(t) => onChange({ ...params, repeatPenalty: numOrUndef(t) })}
         />
         <Field
           label="Max Tokens"
           value={params.maxTokens !== undefined ? String(params.maxTokens) : ""}
           placeholder="512"
+          onFocus={onFieldFocus}
           onChangeText={(t) => onChange({ ...params, maxTokens: numOrUndef(t) })}
         />
       </View>
@@ -124,12 +139,14 @@ function ParamsEditor({
           label="Presence Penalty"
           value={params.presencePenalty !== undefined ? String(params.presencePenalty) : ""}
           placeholder="0"
+          onFocus={onFieldFocus}
           onChangeText={(t) => onChange({ ...params, presencePenalty: numOrUndef(t) })}
         />
         <Field
           label="Frequency Penalty"
           value={params.frequencyPenalty !== undefined ? String(params.frequencyPenalty) : ""}
           placeholder="0"
+          onFocus={onFieldFocus}
           onChangeText={(t) => onChange({ ...params, frequencyPenalty: numOrUndef(t) })}
         />
       </View>
@@ -138,6 +155,7 @@ function ParamsEditor({
           label="Seed"
           value={typeof params.seed === "number" ? String(params.seed) : ""}
           placeholder="random"
+          onFocus={onFieldFocus}
           onChangeText={(t) => {
             const n = numOrUndef(t);
             onChange({ ...params, seed: n !== undefined ? Math.trunc(n) : null });
@@ -147,6 +165,7 @@ function ParamsEditor({
           label="Stop (через кому)"
           value={(params.stop ?? []).join(", ")}
           placeholder="USER:, ###"
+          onFocus={onFieldFocus}
           onChangeText={(t) =>
             onChange({
               ...params,
@@ -170,6 +189,11 @@ export function GenerationSettingsModal({
   onSave,
 }: Props) {
   const insets = useSafeAreaInsets();
+  const scrollRef = useRef<ScrollView>(null);
+  const scrollYRef = useRef(0);
+  const tapCountRef = useRef(0);
+  const tapTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
   const [mode, setMode] = useState<ChatMode>("chat");
   const [systemPrompt, setSystemPrompt] = useState("");
   const [paramsOpen, setParamsOpen] = useState(true);
@@ -189,6 +213,11 @@ export function GenerationSettingsModal({
   useEffect(() => {
     if (!visible) {
       setKeyboardHeight(0);
+      tapCountRef.current = 0;
+      if (tapTimerRef.current) {
+        clearTimeout(tapTimerRef.current);
+        tapTimerRef.current = null;
+      }
       return;
     }
 
@@ -199,7 +228,14 @@ export function GenerationSettingsModal({
 
     const showSub = Keyboard.addListener(showEvent, (e) => {
       const h = e.endCoordinates?.height ?? 0;
-      setKeyboardHeight(Platform.OS === "ios" ? Math.max(0, h - insets.bottom) : h);
+      const nextH = Platform.OS === "ios" ? Math.max(0, h - insets.bottom) : h;
+      setKeyboardHeight(nextH);
+      setTimeout(() => {
+        scrollRef.current?.scrollTo({
+          y: scrollYRef.current + Math.min(nextH * 0.55, 220),
+          animated: true,
+        });
+      }, 90);
     });
 
     const hideSub = Keyboard.addListener(hideEvent, () => {
@@ -211,6 +247,31 @@ export function GenerationSettingsModal({
       hideSub.remove();
     };
   }, [visible, insets.bottom]);
+
+  function handleMultiTapDismissKeyboard() {
+    if (keyboardHeight <= 0 && !Keyboard.isVisible()) return;
+
+    tapCountRef.current += 1;
+    if (tapTimerRef.current) clearTimeout(tapTimerRef.current);
+
+    if (tapCountRef.current >= DISMISS_TAP_THRESHOLD) {
+      tapCountRef.current = 0;
+      Keyboard.dismiss();
+      return;
+    }
+
+    tapTimerRef.current = setTimeout(() => {
+      tapCountRef.current = 0;
+      tapTimerRef.current = null;
+    }, MULTI_TAP_WINDOW_MS);
+  }
+
+  function nudgeScrollForInput() {
+    setTimeout(() => {
+      const targetY = scrollYRef.current + 180;
+      scrollRef.current?.scrollTo({ y: targetY, animated: true });
+    }, 120);
+  }
 
   function updateAgent(id: string, patch: Partial<DebateAgentConfig>) {
     setDebate((prev) => ({
@@ -263,18 +324,28 @@ export function GenerationSettingsModal({
   return (
     <Modal visible={visible} animationType="slide" transparent onRequestClose={onClose}>
       <View style={styles.backdrop}>
+        <TouchableOpacity
+          activeOpacity={1}
+          style={styles.backdropTapArea}
+          onPress={handleMultiTapDismissKeyboard}
+        />
+
         <View
           style={[
             styles.sheet,
-            keyboardOpen && { maxHeight: "98%" },
+            keyboardOpen && { height: "96%", maxHeight: "96%" },
           ]}
         >
-          <View style={styles.header}>
+          <TouchableOpacity
+            activeOpacity={1}
+            onPress={handleMultiTapDismissKeyboard}
+            style={styles.header}
+          >
             <Text style={styles.title}>Налаштування чату</Text>
             <TouchableOpacity onPress={onClose} style={styles.closeTap}>
               <Text style={styles.closeBtn}>✕</Text>
             </TouchableOpacity>
-          </View>
+          </TouchableOpacity>
 
           <View style={styles.modeRow}>
             <TouchableOpacity
@@ -292,15 +363,21 @@ export function GenerationSettingsModal({
           </View>
 
           <ScrollView
+            ref={scrollRef}
+            style={styles.scroll}
             keyboardShouldPersistTaps="handled"
-            keyboardDismissMode="on-drag"
+            keyboardDismissMode="none"
             nestedScrollEnabled
+            onScroll={(e) => {
+              scrollYRef.current = e.nativeEvent.contentOffset.y;
+            }}
+            scrollEventThrottle={16}
             contentContainerStyle={[
               styles.body,
               {
                 paddingBottom: keyboardOpen
-                  ? keyboardHeight + bottomSafePad + 220
-                  : bottomSafePad + 24,
+                  ? keyboardHeight + bottomSafePad + 360
+                  : bottomSafePad + 48,
               },
             ]}
           >
@@ -311,6 +388,7 @@ export function GenerationSettingsModal({
                   value={systemPrompt}
                   placeholder="Роль або інструкція для моделі..."
                   onChangeText={setSystemPrompt}
+                  onFocus={nudgeScrollForInput}
                   multiline
                 />
 
@@ -323,7 +401,13 @@ export function GenerationSettingsModal({
                   </Text>
                 </TouchableOpacity>
 
-                {paramsOpen ? <ParamsEditor params={params} onChange={setParams} /> : null}
+                {paramsOpen ? (
+                  <ParamsEditor
+                    params={params}
+                    onChange={setParams}
+                    onFieldFocus={nudgeScrollForInput}
+                  />
+                ) : null}
               </>
             ) : (
               <>
@@ -332,11 +416,13 @@ export function GenerationSettingsModal({
                   value={debate.topic}
                   placeholder="Наприклад: Чи виправдані локальні LLM на одному GPU?"
                   onChangeText={(t) => setDebate((d) => ({ ...d, topic: t }))}
+                  onFocus={nudgeScrollForInput}
                 />
                 <Field
                   label="Максимум ходів"
                   value={String(debate.maxTurns)}
                   placeholder="8"
+                  onFocus={nudgeScrollForInput}
                   onChangeText={(t) => {
                     const n = numOrUndef(t);
                     setDebate((d) => ({ ...d, maxTurns: n ? Math.max(1, Math.trunc(n)) : 8 }));
@@ -371,12 +457,14 @@ export function GenerationSettingsModal({
                           label="Ім'я"
                           value={agent.name}
                           placeholder="Агент"
+                          onFocus={nudgeScrollForInput}
                           onChangeText={(t) => updateAgent(agent.id, { name: t })}
                         />
                         <Field
                           label="Роль"
                           value={agent.role}
                           placeholder="Роль"
+                          onFocus={nudgeScrollForInput}
                           onChangeText={(t) => updateAgent(agent.id, { role: t })}
                         />
                       </View>
@@ -385,6 +473,7 @@ export function GenerationSettingsModal({
                         label="Модель агента (порожньо = поточна активна)"
                         value={agent.model ?? ""}
                         placeholder="Наприклад: gemma-4-26B або gpt-..."
+                        onFocus={nudgeScrollForInput}
                         onChangeText={(t) => updateAgent(agent.id, { model: t })}
                       />
 
@@ -392,6 +481,7 @@ export function GenerationSettingsModal({
                         <ScrollView
                           horizontal
                           keyboardShouldPersistTaps="handled"
+                          keyboardDismissMode="none"
                           showsHorizontalScrollIndicator={false}
                           style={styles.modelsRow}
                         >
@@ -424,6 +514,7 @@ export function GenerationSettingsModal({
                         value={agent.systemPrompt}
                         placeholder="Інструкція персонажа..."
                         onChangeText={(t) => updateAgent(agent.id, { systemPrompt: t })}
+                        onFocus={nudgeScrollForInput}
                         multiline
                       />
 
@@ -444,6 +535,7 @@ export function GenerationSettingsModal({
                           onChange={(nextOverride) =>
                             updateAgent(agent.id, { paramsOverride: nextOverride })
                           }
+                          onFieldFocus={nudgeScrollForInput}
                         />
                       ) : null}
                     </View>
@@ -472,6 +564,9 @@ const styles = StyleSheet.create({
     backgroundColor: "rgba(0,0,0,0.65)",
     justifyContent: "flex-end",
   },
+  backdropTapArea: {
+    flex: 1,
+  },
   sheet: {
     maxHeight: "92%",
     backgroundColor: "#1b1416",
@@ -480,6 +575,9 @@ const styles = StyleSheet.create({
     paddingTop: 16,
     paddingHorizontal: 16,
     gap: 12,
+  },
+  scroll: {
+    flex: 1,
   },
   header: { flexDirection: "row", justifyContent: "space-between", alignItems: "center" },
   title: { color: "#fff", fontSize: 17, fontWeight: "700" },
