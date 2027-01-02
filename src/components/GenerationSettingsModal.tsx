@@ -7,7 +7,7 @@ import {
   TouchableOpacity,
   ScrollView,
   StyleSheet,
-  KeyboardAvoidingView,
+  Keyboard,
   Platform,
 } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
@@ -176,6 +176,7 @@ export function GenerationSettingsModal({
   const [params, setParams] = useState<GenerationParams>({});
   const [debate, setDebate] = useState<DebateConfig>(createDefaultDebateConfig(""));
   const [expandedAgents, setExpandedAgents] = useState<Record<string, boolean>>({});
+  const [keyboardHeight, setKeyboardHeight] = useState(0);
 
   useEffect(() => {
     if (!thread) return;
@@ -184,6 +185,32 @@ export function GenerationSettingsModal({
     setParams(thread.params ?? { maxTokens: 512 });
     setDebate(thread.debate ?? createDefaultDebateConfig(""));
   }, [thread, visible]);
+
+  useEffect(() => {
+    if (!visible) {
+      setKeyboardHeight(0);
+      return;
+    }
+
+    const showEvent =
+      Platform.OS === "ios" ? "keyboardWillChangeFrame" : "keyboardDidShow";
+    const hideEvent =
+      Platform.OS === "ios" ? "keyboardWillHide" : "keyboardDidHide";
+
+    const showSub = Keyboard.addListener(showEvent, (e) => {
+      const h = e.endCoordinates?.height ?? 0;
+      setKeyboardHeight(Platform.OS === "ios" ? Math.max(0, h - insets.bottom) : h);
+    });
+
+    const hideSub = Keyboard.addListener(hideEvent, () => {
+      setKeyboardHeight(0);
+    });
+
+    return () => {
+      showSub.remove();
+      hideSub.remove();
+    };
+  }, [visible, insets.bottom]);
 
   function updateAgent(id: string, patch: Partial<DebateAgentConfig>) {
     setDebate((prev) => ({
@@ -225,19 +252,23 @@ export function GenerationSettingsModal({
   }
 
   function handleSave() {
+    Keyboard.dismiss();
     onSave({ mode, systemPrompt, params, debate });
     onClose();
   }
 
   const bottomSafePad = Math.max(insets.bottom, 14);
+  const keyboardOpen = keyboardHeight > 0;
 
   return (
     <Modal visible={visible} animationType="slide" transparent onRequestClose={onClose}>
-      <KeyboardAvoidingView
-        style={styles.backdrop}
-        behavior={Platform.OS === "ios" ? "padding" : "height"}
-      >
-        <View style={styles.sheet}>
+      <View style={styles.backdrop}>
+        <View
+          style={[
+            styles.sheet,
+            keyboardOpen && { maxHeight: "98%" },
+          ]}
+        >
           <View style={styles.header}>
             <Text style={styles.title}>Налаштування чату</Text>
             <TouchableOpacity onPress={onClose} style={styles.closeTap}>
@@ -262,8 +293,16 @@ export function GenerationSettingsModal({
 
           <ScrollView
             keyboardShouldPersistTaps="handled"
-            keyboardDismissMode="interactive"
-            contentContainerStyle={[styles.body, { paddingBottom: bottomSafePad + 24 }]}
+            keyboardDismissMode="on-drag"
+            nestedScrollEnabled
+            contentContainerStyle={[
+              styles.body,
+              {
+                paddingBottom: keyboardOpen
+                  ? keyboardHeight + bottomSafePad + 220
+                  : bottomSafePad + 24,
+              },
+            ]}
           >
             {mode === "chat" ? (
               <>
@@ -414,13 +453,15 @@ export function GenerationSettingsModal({
             )}
           </ScrollView>
 
-          <View style={[styles.footer, { paddingBottom: bottomSafePad }]}>
-            <TouchableOpacity onPress={handleSave} style={styles.saveBtn}>
-              <Text style={styles.saveText}>Зберегти для цього чату</Text>
-            </TouchableOpacity>
-          </View>
+          {!keyboardOpen ? (
+            <View style={[styles.footer, { paddingBottom: bottomSafePad }]}>
+              <TouchableOpacity onPress={handleSave} style={styles.saveBtn}>
+                <Text style={styles.saveText}>Зберегти для цього чату</Text>
+              </TouchableOpacity>
+            </View>
+          ) : null}
         </View>
-      </KeyboardAvoidingView>
+      </View>
     </Modal>
   );
 }
